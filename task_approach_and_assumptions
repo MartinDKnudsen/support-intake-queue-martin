@@ -1,0 +1,36 @@
+# A short plan/approach
+
+I began by tracing the original flow of information before rewriting the code: the back-end received the "intake" data; `intake.ts` made decisions about whether there were sufficient details; `queue.ts` determined which queue (and therefore which agent) to assign a new request to based upon its priority; and finally, `server.ts` created the new ticket. My preference was for the solution to be as short and similar to the pre-existing architecture as possible instead of redesigning the entire application.
+
+**Task 1.** I wrote a failing test around the assignment step. The problem was that while we had established a round-robin system of tracking who would receive each call next, the assignment logic was still using a fixed field (always selecting the first person). Once I could reproduce this issue, the solution was very straightforward: utilize the same round-robin counter when deciding which agent to select.
+
+**Task 2.** I replaced our previous static field-based intake check with a dynamic free-text conversation model. I introduced an `LLMGate` interface so that the intake logic did not have to rely upon whether or not the actual gate being utilized was a real LLM or simply a deterministic stub. I chose to utilize a stub since it allowed me to keep all testing local (i.e., no network calls), provided consistent results during testing (i.e., no non-determinism), and did not require any additional API keys.
+
+The key design decision here was that we should never blindly accept the results of `assess()`, i.e., do not trust the results of asking the gate for extracted fields. Instead, `assess()` will ask the gate for those fields, but then verify that they are truly grounded in what the user has written. That is, the purpose of doing so is to prevent creating tickets with incorrect information due to either hallucinations or fabrication by the LLM or stub.
+
+**Task 3.** I created unit tests for several edge cases, including:
+- empty messages
+- whitespace-only messages
+- completely nonsensical messages (e.g., pure gibberish)
+- messages containing insufficient detail
+- messages containing enough detail such that no further action needed to be taken
+- ambiguous category matches
+
+While my ultimate goal is certainly not to build a "perfect" classifier, my immediate objective was to ensure that if users entered bad or incomplete input into the system, no new tickets would be created as a result.
+
+**Front-end.** Finally, I modified the front-end from utilizing fixed inputs to a simple chat-style intake flow allowing users to enter free-form text answers and respond to subsequent follow-up questions. By making these changes, I ensured that both the new backend functionality and the front-end were working in tandem without investing any additional resources in unnecessary "polishing" of the UI.
+
+# Assumptions + review
+
+- I took care of all edge cases within the intake gate, testing them using both `StubLLM.extract()` and `assess()`. Tickets will only be generated once `assess()` generates `ready`.
+- Messages containing nothing but whitespace or empty strings will generate `need_more` along with a prompt for the user to explain their problem. Blank tickets cannot be created.
+- I did not implement a specialized "nonsense" detector. If the message provided by the user does not provide enough usable data, particularly regarding which entity is impacted by the problem, the gate will remain at `need_more`, thus preventing a ticket from being created. This aligns with the tasks' instructions that garbage should never create a ticket, although garbage may not always be identified correctly.
+- Tickets may be created in just one pass when there is sufficient information contained in the message (e.g., a good description and an identifiable affected area - "me", "team", or "all"). The definition of "enough" information for creating a ticket in this implementation includes an actionable description and an identifiable affected area. When a message is received that has a category keyword associated with it, the category keyword is used; otherwise the ticket defaults to `"general"`.
+- Thin messages like "network all" are rejected even though they contain category and scope keywords. The stub requires some minimum amount of detail about what was described by the user prior to returning `"ready"`.
+- If a message creates ambiguity on what category might apply based upon the descriptions given (i.e., a message mentions both printers and networks), a specific follow-up question is asked instead of allowing the stub to guess. After receiving a response from the user describing the category clearly, subsequent passes of the stub will allow resolution to `"ready"`.
+- The primary assumption made about categories is that they represent a reasonable attempt at identifying categories versus being a rigid requirement. In other words, if the user provides a valid description and identifies an affected area but does not reference a category, the ticket can fall back to `"general"` versus continuing to solicit additional data from the user.
+
+As mentioned above, my intention was for this stub to be minimal and deterministic. Prior to production use I would:
+- either replace this stub or expand its functionality,
+- include input/request limits,
+- and review/modify how the grounding-check mechanism works, so that a true LLM could rephrase without having field rejections applied, while still preventing fabricated fields from being included.

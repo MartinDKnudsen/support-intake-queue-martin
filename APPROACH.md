@@ -102,6 +102,24 @@ Multi-turn context is needed (a follow-up answer has to be combined with the ori
 
 `App.tsx` went from three fixed inputs (category text box, description text box, scope dropdown) to a single free-text box plus a running chat log (your messages and the bot's questions), reusing the existing ticket queue list underneath unchanged. This is the minimum needed to actually *demonstrate* free-text intake end-to-end in the browser, not a polished chat UI — no avatars, timestamps, or persistence beyond the current page session.
 
+## Post-review fixes: per-category round-robin bug + missing request validation
+
+After a follow-up review of the working code, two more issues surfaced outside the original task scope, in `queue.ts` and `server.ts`.
+
+**`assign()` shared one round-robin counter across every category.** `_rr` was a single module-level number, incremented on every call to `assign()` regardless of which category's team it was resolving. So interleaved tickets in different categories (e.g. a `printer` ticket, then a `login` ticket, then another `printer` ticket) advanced a shared position instead of each team rotating independently — a `printer` assignment could repeat the same person twice in a row purely because a `login` call happened in between and bumped the counter past where `printer`'s own rotation needed to be. This is the same *shape* of bug as task 1 and the category-ambiguity fix: a single shared piece of state standing in for what should be several independent ones.
+
+Fix: replaced the single `_rr` counter with a `Map<string, number>` keyed by the team's own membership (`team.join(',')`), so two categories that route to different teams get fully independent rotation, while categories that happen to share a team (including the `DEFAULT_TEAM` fallback) correctly share one. Tested in `intake.test.ts` ("assign: rotation is per-team, not one shared global counter across categories") by calling `assign('printer')`, then `assign('login')` in between, then `assign('printer')` again, and asserting the two printer results differ and are both team members — this fails against the old shared-counter code (both calls silently return "Anna" since the login call advances the shared index into an unrelated position) and passes after the fix.
+
+**`server.ts` had no request validation and no error handling around `/intake`.** Three concrete problems:
+
+1. `readBody` called `JSON.parse` directly with no `try/catch`. Since the request handler is `async` with no surrounding `try/catch` either, a malformed JSON body threw inside the promise chain uncaught — the request never got a response, and depending on Node's unhandled-rejection behavior this risked taking the whole process down on a single bad request.
+2. `body.messages` was read with `body.messages ?? []` and passed straight to `assess()` with no shape check. A `messages` field that wasn't an array, or array entries missing `role`/`text` or with the wrong types, would either throw partway through `assess()` (same uncaught-rejection problem as above) or silently misbehave.
+3. There was no cap on request body size, so an arbitrarily large POST body would be buffered fully into memory before any validation ran.
+
+Fix: added a `BadRequestError` class and wrapped the whole handler body in `try/catch`. `readBody` now enforces a 1MB cap while streaming in the body and wraps `JSON.parse` in its own `try/catch`, throwing `BadRequestError` for both oversized and unparsable bodies. A new `readMessages()` validates that the parsed body is an object and that `messages` is an array where every entry satisfies `{ role: 'user' | 'bot', text: string }`, throwing `BadRequestError` otherwise. The handler's `catch` block turns any `BadRequestError` into a `400` with the specific message, and anything else (a genuinely unexpected error, e.g. a thrown `LLMGate`) into a logged `500` — so no single malformed or hostile request can hang a connection or crash the server. Verified manually against a running server: malformed JSON, non-array `messages`, and malformed message entries all now return `400` with a descriptive error, a valid request still creates a ticket normally, and `/tickets` continues responding `200` afterward (the process didn't die).
+
+This also updates one of the "what I'd check before production" notes below, which previously flagged the server as having no input validation — that gap is now closed for `/intake`, though a real deployment would still want auth, rate limiting, and stricter body-size limits tuned to actual traffic.
+
 ## Assumptions (explicit, since the case asks for them)
 
 1. **Three fields are still the ticket schema** (`category`, `description`, `affectedScope`) — I didn't invent new fields, to stay close to the existing `queue.ts`/`db.ts` contract.
@@ -115,9 +133,12 @@ Multi-turn context is needed (a follow-up answer has to be combined with the ori
 - Replace `StubLLM` with a real LLM call, then re-run the exact same `llm.test.ts`/`intake.test.ts` suite against it (with `isGrounded` loosened to a semantic/fuzzy check rather than exact substring matching) to confirm the guard still meaningfully catches fabrication rather than rejecting all real paraphrasing.
 - Add categories/keywords incrementally as real support tickets reveal gaps, or replace the keyword table with an actual classifier once there's labeled data.
 - Decide what happens to a conversation that goes long without resolving (should the bot escalate to a human after N turns instead of asking forever?) — not handled at all currently.
-- Add server-side rate limiting/input size limits on `/intake` before exposing it beyond a local dev environment (the current server has no input validation beyond what `assess` does).
+- Add server-side rate limiting and auth on `/intake` before exposing it beyond a local dev environment. Basic shape validation, a body-size cap, and top-level error handling are now in place (see "Post-review fixes" above), but there's no rate limiting or auth yet.
 - Consider persisting in-progress conversations (e.g. `sessionStorage`) so a page reload doesn't lose a partially-completed intake.
 
 ## Raw AI session transcript
 
-The full, unedited Claude Code session for this work is included in this repo at [`session-transcript.jsonl`](./session-transcript.jsonl) (raw JSONL export of `~/.claude/projects/-home-martin-support-intake-queue-martin/253e5d2b-4488-4682-b15a-a7f4a4fb814c.jsonl`).
+The full, unedited Claude Code sessions for this work are included in this repo at [`session-transcript.jsonl`](./session-transcript.jsonl) — a concatenation of two raw JSONL exports, in order:
+
+1. `~/.claude/projects/-home-martin-support-intake-queue-martin/253e5d2b-4488-4682-b15a-a7f4a4fb814c.jsonl` — Tasks 1–3 (bug fix, LLM-driven intake gate, edge cases).
+2. `~/.claude/projects/-home-martin-support-intake-queue-martin/6c05ae94-dc95-4bfb-843b-4feb71c91b87.jsonl` — the post-review follow-up session covering the per-category round-robin fix and `/intake` request validation/error handling described above.

@@ -104,3 +104,13 @@ test('assign: rotates through team members round-robin instead of always picking
   const seen = new Set([assign('network'), assign('network'), assign('network'), assign('network')])
   assert.deepEqual(seen, new Set(['Dan', 'Eva']))
 })
+
+test('assign: rotation is per-team, not one shared global counter across categories', () => {
+  // Interleaving a different category/team must not skip or repeat a step
+  // in printer's own rotation.
+  const firstPrinter = assign('printer')
+  assign('login') // login's team is unrelated to printer's rotation
+  const secondPrinter = assign('printer')
+  assert.notEqual(firstPrinter, secondPrinter)
+  assert.deepEqual(new Set([firstPrinter, secondPrinter]), new Set(['Anna', 'Bo']))
+})
