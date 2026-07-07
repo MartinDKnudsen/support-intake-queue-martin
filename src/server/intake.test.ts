@@ -9,6 +9,11 @@ test('assess: empty message -> need_more (does not create)', async () => {
   assert.equal(r.status, 'need_more')
 })
 
+test('assess: whitespace-only message -> need_more (does not create)', async () => {
+  const r = await assess([{ role: 'user', text: '   \n\t  ' }])
+  assert.equal(r.status, 'need_more')
+})
+
 test('assess: gibberish -> need_more', async () => {
   const r = await assess([{ role: 'user', text: 'asdkjhaskjdh qweqwe zzz' }])
   assert.equal(r.status, 'need_more')
@@ -39,6 +44,30 @@ test('assess: multi-turn - targeted follow-up, then ready once scope is supplied
   if (turn2.status !== 'ready') return
   assert.equal(turn2.gathered.category, 'network')
   assert.equal(turn2.gathered.affectedScope, 'team')
+})
+
+test('assess: too little content (scope + category present, but only 2 words) -> need_more', async () => {
+  const r = await assess([{ role: 'user', text: 'network all' }])
+  assert.equal(r.status, 'need_more')
+})
+
+test('assess: ambiguous category (mentions two known categories) asks to disambiguate, then resolves', async () => {
+  const ambiguous = "The printer won't connect to the network, it affects the whole team"
+  const turn1 = await assess([{ role: 'user', text: ambiguous }])
+  assert.equal(turn1.status, 'need_more')
+  if (turn1.status !== 'need_more') return
+  assert.match(turn1.question, /printer/i)
+  assert.match(turn1.question, /network/i)
+
+  const history: ChatMessage[] = [
+    { role: 'user', text: ambiguous },
+    { role: 'bot', text: turn1.question },
+    { role: 'user', text: "It's the network" },
+  ]
+  const turn2 = await assess(history)
+  assert.equal(turn2.status, 'ready')
+  if (turn2.status !== 'ready') return
+  assert.equal(turn2.gathered.category, 'network')
 })
 
 test('assess: hallucination guard rejects a lying LLMGate (no ticket, falls back to need_more)', async () => {

@@ -32,6 +32,19 @@ export const SCOPE_RULES: Record<Scope, RegExp> = {
   me: /\bmyself\b|\b(?:only|just)\b[\s\S]*?\bme\b/i,
 }
 
+// A message can be non-empty and still be too thin to act on (e.g. "network
+// all"). Require a handful of words before treating text as a real
+// description, so we don't create a ticket off something trivial.
+const MIN_DESCRIPTION_WORDS = 4
+
+function wordCount(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length
+}
+
+function hasMinimumContent(text: string): boolean {
+  return wordCount(text) >= MIN_DESCRIPTION_WORDS
+}
+
 function rawUserTextOf(messages: ChatMessage[]): string {
   return messages
     .filter((m) => m.role === 'user')
@@ -40,11 +53,18 @@ function rawUserTextOf(messages: ChatMessage[]): string {
     .trim()
 }
 
-function detectCategory(text: string): Category {
-  for (const category of ['printer', 'login', 'network'] as const) {
-    if (CATEGORY_RULES[category].test(text)) return category
+function lastUserTextOf(messages: ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return messages[i].text
   }
-  return 'general'
+  return ''
+}
+
+// Returns every specific category whose keywords appear in the text - a
+// message can legitimately match more than one (e.g. "the printer won't
+// connect to the network").
+function detectCategoryMatches(text: string): Array<'printer' | 'login' | 'network'> {
+  return (['printer', 'login', 'network'] as const).filter((category) => CATEGORY_RULES[category].test(text))
 }
 
 function detectScope(text: string): Scope | undefined {
@@ -67,15 +87,44 @@ export const StubLLM: LLMGate = {
         question: 'Does this issue affect just you, your whole team, or everyone in the company?',
       }
     }
-    return { status: 'ready', fields: { category: detectCategory(text), description: text, affectedScope: scope } }
+    if (!hasMinimumContent(text)) {
+      return {
+        status: 'need_more',
+        question: 'Could you give me a few more details about what\'s happening?',
+      }
+    }
+
+    // Silently picking whichever category comes first in a fixed check
+    // order would guess when the text is genuinely ambiguous (mentions both
+    // printer and network, say). Instead: if the *whole* conversation is
+    // ambiguous, ask - but first check whether the most recent user message
+    // alone already narrows it down (e.g. a direct reply to that question),
+    // so the conversation can actually converge instead of asking forever.
+    const allMatches = detectCategoryMatches(text)
+    let category: Category
+    if (allMatches.length > 1) {
+      const lastMatches = detectCategoryMatches(lastUserTextOf(messages))
+      if (lastMatches.length === 1) {
+        category = lastMatches[0]
+      } else {
+        return { status: 'need_more', question: `This could be about ${allMatches.join(' or ')} - which is it?` }
+      }
+    } else {
+      category = allMatches[0] ?? 'general'
+    }
+
+    return { status: 'ready', fields: { category, description: text, affectedScope: scope } }
   },
 }
 
 // Anti-hallucination guard: recomputes evidence from the raw conversation
 // text independently of whatever the LLMGate claims, so it catches a gate
-// that fabricates fields it was never given.
+// that fabricates fields it was never given (or is over-confident about
+// thin/ambiguous input).
 export function isGrounded(fields: ExtractedFields, rawUserText: string): boolean {
   const text = rawUserText.toLowerCase()
+
+  if (!hasMinimumContent(rawUserText)) return false
 
   const validCategory: Category[] = ['printer', 'login', 'network', 'general']
   if (!validCategory.includes(fields.category)) return false
