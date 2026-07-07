@@ -19,13 +19,10 @@ export function slaFor(priority: 'high' | 'normal'): number {
   return SLA_MINUTES[priority]
 }
 
-// TASK 1 (bug): there is a bug in this function. Find it, reproduce it with a
-// test, and fix it.
 let _rr = 0
 export function assign(category: string): string {
   const team = TEAMS[category] ?? DEFAULT_TEAM
-  let i = 0
-  const agent = team[i % team.length]
+  const agent = team[_rr % team.length]
   _rr++
   return agent
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assess } from './intake.ts'
-import { prioritize, slaFor } from './queue.ts'
+import { prioritize, slaFor, assign } from './queue.ts'
 
 test('assess: missing fields -> need_more (does not create)', () => {
   const r = assess({ category: 'printer' })
@@ -27,5 +27,8 @@ test('prioritize: single user -> normal', () => {
   assert.equal(prioritize({ description: 'small thing', affectedScope: 'me' }), 'normal')
 })
 
-// Note: there is deliberately no test for assign(). It has a bug (task 1) -
-// the candidate should reproduce it with a test and fix it.
+//make sure that agents rotate acording to task 1
+test('assign: rotates through team members round-robin instead of always picking the first', () => {
+  const seen = new Set([assign('network'), assign('network'), assign('network'), assign('network')])
+  assert.deepEqual(seen, new Set(['Dan', 'Eva']))
+})
