@@ -1,22 +1,33 @@
-// Naive placeholder gate.
-//
-// TASK 2 (feature): replace this with an LLM-driven gate that:
-//  - takes a free-text message from the user (not ready-made fields),
-//  - decides on its own whether there is enough info to create a ticket, otherwise asks a TARGETED follow-up question,
-//  - and does NOT fabricate (hallucinate) the fields it was not given. Show that you tested this.
+// LLM-driven intake gate. Takes free-text conversation turns, asks the
+// LLMGate whether there's enough info, and independently re-verifies
+// ("grounds") any fields it claims are ready before trusting them - so a
+// gate that hallucinates a field never reaches ticket creation.
 
-export const REQUIRED = ['category', 'description', 'affectedScope'] as const
-export type Gathered = Partial<Record<(typeof REQUIRED)[number], string>>
+import { StubLLM, isGrounded, type ChatMessage, type ExtractedFields, type LLMGate } from './llm.ts'
 
 export type AssessResult =
-  | { status: 'ready'; gathered: Required<Gathered> }
+  | { status: 'ready'; gathered: ExtractedFields }
   | { status: 'need_more'; question: string }
 
-export function assess(gathered: Gathered): AssessResult {
-  const missing = REQUIRED.filter((f) => (gathered[f] ?? '').trim().length === 0)
-  if (missing.length === 0) {
-    return { status: 'ready', gathered: gathered as Required<Gathered> }
+export async function assess(messages: ChatMessage[], gate: LLMGate = StubLLM): Promise<AssessResult> {
+  const rawUserText = messages
+    .filter((m) => m.role === 'user')
+    .map((m) => m.text)
+    .join(' ')
+    .trim()
+
+  const extraction = await gate.extract(messages)
+
+  if (extraction.status === 'need_more') {
+    return { status: 'need_more', question: extraction.question }
   }
-  // Naive, generic question (the real version should be targeted + LLM-driven).
-  return { status: 'need_more', question: 'Could you give me a bit more detail? Some information is missing.' }
+
+  if (!isGrounded(extraction.fields, rawUserText)) {
+    return {
+      status: 'need_more',
+      question: "I couldn't confirm that from what you've told me - could you describe the issue again in your own words?",
+    }
+  }
+
+  return { status: 'ready', gathered: extraction.fields }
 }

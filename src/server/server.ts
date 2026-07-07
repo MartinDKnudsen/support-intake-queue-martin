@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
-import { assess, type Gathered } from './intake.ts'
+import { assess } from './intake.ts'
+import type { ChatMessage } from './llm.ts'
 import { prioritize, slaFor, assign } from './queue.ts'
 import { insertTicket, listTickets } from './db.ts'
 
@@ -28,11 +29,11 @@ const server = createServer(async (req, res) => {
     return json(res, 200, listTickets())
   }
 
-  // POST /intake { gathered } -> either a follow-up question or a created ticket.
+  // POST /intake { messages } -> either a follow-up question or a created ticket.
   if (req.method === 'POST' && req.url === '/intake') {
     const body = await readBody(req)
-    const gathered: Gathered = body.gathered ?? {}
-    const result = assess(gathered)
+    const messages: ChatMessage[] = body.messages ?? []
+    const result = await assess(messages)
     if (result.status === 'need_more') {
       return json(res, 200, { status: 'need_more', question: result.question })
     }
